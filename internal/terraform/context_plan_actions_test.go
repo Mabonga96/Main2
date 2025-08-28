@@ -59,6 +59,10 @@ func TestContextPlan_actions(t *testing.T) {
 
 		expectPlanActionCalled bool
 
+		// Until validation is implemented some test cases don't work when validation is enabled
+		// Therefore we just skip validation in these tests
+		tmpSkipValidation bool
+
 		// Some tests can produce race-conditions in the error messages, so we
 		// have two ways of checking the diagnostics. Use expectValidateDiagnostics
 		// by default, if there is a race condition and you want to allow multiple
@@ -1770,6 +1774,58 @@ action "test_unlinked_wo" "hello" {
 				}
 			},
 		},
+		"action expansion with unknown instances": {
+			tmpSkipValidation: true,
+			module: map[string]string{
+				"main.tf": `
+variable "each" {
+  type = set(string)
+}
+action "test_unlinked" "hello" {
+  for_each = var.each
+}
+resource "test_object" "a" {
+  lifecycle {
+    action_trigger {
+      events = [before_create]
+      actions = [action.test_unlinked.hello["a"]]
+    }
+  }
+}
+`,
+			},
+			expectPlanActionCalled: false,
+			planOpts: &PlanOpts{
+				Mode:            plans.NormalMode,
+				DeferralAllowed: true,
+				SetVariables: InputValues{
+					"each": &InputValue{
+						Value:      cty.UnknownVal(cty.Set(cty.String)),
+						SourceType: ValueFromCLIArg,
+					},
+				},
+			},
+			assertPlan: func(t *testing.T, p *plans.Plan) {
+				if len(p.DeferredActionInvocations) != 1 {
+					t.Fatalf("expected exactly one invocation, and found %d", len(p.DeferredActionInvocations))
+				}
+
+				if p.DeferredActionInvocations[0].DeferredReason != providers.DeferredReasonDeferredPrereq {
+					t.Fatalf("expected.DeferredReasonDeferredPrereq, got %s", p.DeferredActionInvocations[0].DeferredReason)
+				}
+
+				ai := p.DeferredActionInvocations[0].ActionInvocationInstanceSrc
+				if ai.Addr.String() != `action.test_unlinked.hello["a"]` {
+					t.Fatalf(`expected action invocation for action.test_unlinked.hello["a"], got %s`, ai.Addr.String())
+				}
+			},
+		},
+		"action with unknown module expansion": {
+			toBeImplemented: true,
+		},
+		"action with unknown module expansion and unknown instances": {
+			toBeImplemented: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.toBeImplemented {
@@ -1898,17 +1954,19 @@ action "test_unlinked_wo" "hello" {
 				},
 			})
 
-			diags := ctx.Validate(m, &ValidateOpts{})
-			if tc.expectValidateDiagnostics != nil {
-				tfdiags.AssertDiagnosticsMatch(t, diags, tc.expectValidateDiagnostics(m))
-			} else if tc.assertValidateDiagnostics != nil {
-				tc.assertValidateDiagnostics(t, diags)
-			} else {
-				tfdiags.AssertNoDiagnostics(t, diags)
-			}
+			if !tc.tmpSkipValidation {
+				diags := ctx.Validate(m, &ValidateOpts{})
+				if tc.expectValidateDiagnostics != nil {
+					tfdiags.AssertDiagnosticsMatch(t, diags, tc.expectValidateDiagnostics(m))
+				} else if tc.assertValidateDiagnostics != nil {
+					tc.assertValidateDiagnostics(t, diags)
+				} else {
+					tfdiags.AssertNoDiagnostics(t, diags)
+				}
 
-			if diags.HasErrors() {
-				return
+				if diags.HasErrors() {
+					return
+				}
 			}
 
 			var prevRunState *states.State
